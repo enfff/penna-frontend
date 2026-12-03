@@ -487,6 +487,35 @@ pub fn show(window: &PennaFrontendWindow, handle: JournalHandle, entry_id: Strin
     });
     dialog.add_controller(esc_keys);
 
+    // Restores the editor's scroll position on close: closing the dialog
+    // hands focus back to the editor's text view, and a focused text view
+    // scrolls its insertion mark onscreen — which would otherwise yank the
+    // view away from where the user was reading. Deferred to an idle so it
+    // lands after GTK's close/focus reflow.
+    let editor_adjustment = window
+        .imp()
+        .editor_view
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_then(|widget| widget.downcast::<gtk::ScrolledWindow>().ok())
+        .map(|scrolled| scrolled.vadjustment());
+    if let Some(adjustment) = editor_adjustment {
+        let saved = adjustment.value();
+        dialog.connect_closed(glib::clone!(
+            #[strong]
+            adjustment,
+            move |_| {
+                glib::idle_add_local_once(glib::clone!(
+                    #[strong]
+                    adjustment,
+                    move || {
+                        let max = (adjustment.upper() - adjustment.page_size()).max(0.0);
+                        adjustment.set_value(saved.clamp(0.0, max));
+                    }
+                ));
+            }
+        ));
+    }
+
     render();
     dialog.present(Some(window));
     search_entry.grab_focus();

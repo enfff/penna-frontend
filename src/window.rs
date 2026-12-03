@@ -55,12 +55,10 @@ use crate::sync;
 const HEADER_REVEAL_HOVER_Y: f64 = 56.0;
 const MAIN_PAGE_MARGIN_NORMAL: i32 = 12;
 // Caret-follow: line heights of breathing room left under the caret when it
-// reaches the bottom edge, and how much empty runway to leave below the last
-// line so the editor canvas feels infinite.
+// reaches the bottom edge.
 const FOLLOW_LINES_BELOW_CARET: f64 = 6.0;
 const FOLLOW_LINES_TRIGGER: f64 = 4.0;
-/// Empty scrollable space kept below the document (in viewport heights).
-const FOLLOW_RUNWAY_PAGES: f64 = 0.5;
+
 /// Smooth-scroll settings for the caret follow.
 const SCROLL_ANIM_TICK_MS: u32 = 16;
 const SCROLL_ANIM_EASE: f64 = 0.3;
@@ -159,8 +157,8 @@ mod imp {
         pub refresh_source: RefCell<Option<glib::SourceId>>,
         pub cursor_follow_source: RefCell<Option<glib::SourceId>>,
         pub cursor_follow_late_source: RefCell<Option<glib::SourceId>>,
-        pub follow_runway: Cell<i32>,
         pub caret_follow_connected: Cell<bool>,
+        pub saved_grid_scroll: Cell<f64>,
         pub editor_scroll_anim: RefCell<Option<ScrollAnim>>,
         pub last_entries_fingerprint: RefCell<Option<u64>>,
         pub in_editor_view: RefCell<bool>,
@@ -214,8 +212,8 @@ mod imp {
                 refresh_source: RefCell::default(),
                 cursor_follow_source: RefCell::default(),
                 cursor_follow_late_source: RefCell::default(),
-                follow_runway: Cell::default(),
                 caret_follow_connected: Cell::default(),
+                saved_grid_scroll: Cell::default(),
                 editor_scroll_anim: RefCell::default(),
                 last_entries_fingerprint: RefCell::default(),
                 in_editor_view: RefCell::default(),
@@ -1737,15 +1735,6 @@ impl PennaFrontendWindow {
             ));
         }
 
-        // Overscroll runway: keep an "infinite" amount of empty scrollable space
-        // below the last line. Widget margin grows the scroll range on GTK 4.22
-        // (the TextView's own bottom-margin property does not).
-        let want_runway = (page * FOLLOW_RUNWAY_PAGES) as i32;
-        if imp.follow_runway.get() != want_runway {
-            imp.follow_runway.set(want_runway);
-            view.set_margin_bottom(want_runway);
-        }
-
         // Caret position in content coordinates (the text view is the scrolled
         // content, so iter_location.y is directly comparable to the adjustment).
         let buffer = view.buffer();
@@ -3185,6 +3174,23 @@ impl PennaFrontendWindow {
         if let Some(button) = grid::selected_note_button(self) {
             button.grab_focus();
         }
+
+        // Return to the scroll position the user was at before opening the
+        // note, rather than the top. Deferred so the layout settles after the
+        // pop/margin reflow and the focus grab.
+        let saved = imp.saved_grid_scroll.get();
+        if saved > 0.0 {
+            if let Some(adj) = self.grid_scroll_adjustment() {
+                glib::idle_add_local_once(glib::clone!(
+                    #[strong]
+                    adj,
+                    move || {
+                        let max = (adj.upper() - adj.page_size()).max(0.0);
+                        adj.set_value(saved.clamp(0.0, max));
+                    }
+                ));
+            }
+        }
     }
 
     fn show_setup_page(&self) {
@@ -3219,8 +3225,22 @@ impl PennaFrontendWindow {
         imp.app_stack.set_visible_child(&*imp.main_page);
     }
 
+    /// The vertical adjustment of the notes-grid scrolled window, if present.
+    fn grid_scroll_adjustment(&self) -> Option<gtk::Adjustment> {
+        self.imp()
+            .notes_flowbox
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_then(|widget| widget.downcast::<gtk::ScrolledWindow>().ok())
+            .map(|scrolled| scrolled.vadjustment())
+    }
+
     fn show_editor_view(&self) {
         let imp = self.imp();
+        // Save the grid scroll position so returning to the menu restores
+        // where the user was, instead of jumping back to the top.
+        if let Some(adj) = self.grid_scroll_adjustment() {
+            imp.saved_grid_scroll.set(adj.value());
+        }
         *imp.in_editor_view.borrow_mut() = true;
         *imp.in_notes_grid_view.borrow_mut() = false;
         self.set_editor_only_actions_enabled(true);

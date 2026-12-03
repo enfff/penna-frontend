@@ -108,7 +108,7 @@ pub fn install_editor_back_swipe(window: &PennaFrontendWindow) {
                 let confirmed =
                     phase.get() == Some(Phase::Back) && dx >= BACK_SWIPE_MIN_DISTANCE_PX;
                 phase.set(None);
-                if confirmed {
+                if confirmed && *window.imp().in_editor_view.borrow() {
                     window.show_grid_view();
                 }
             }
@@ -305,15 +305,25 @@ pub fn install_grid_reopen_swipe_touchpad(window: &PennaFrontendWindow) {
 }
 
 fn editor_content_scrollable(window: &PennaFrontendWindow) -> bool {
-    window
-        .imp()
+    let imp = window.imp();
+    let Some(scrolled) = imp
         .editor_view
         .ancestor(gtk::ScrolledWindow::static_type())
         .and_then(|widget| widget.downcast::<gtk::ScrolledWindow>().ok())
-        .is_some_and(|scrolled| {
-            let adj = scrolled.vadjustment();
-            adj.upper() > adj.page_size() + 1.0
-        })
+    else {
+        return false;
+    };
+    // Measure the real document height from the buffer's last line, NOT the
+    // adjustment's upper. The overscroll runway (a bottom margin) inflates
+    // `upper`, which would otherwise mark every note, even a short one, as
+    // scrollable — and that wrongly routes short notes onto the non-live-
+    // tracked custom back-swipe. Only genuinely long documents (longer than
+    // the viewport) should take the custom fallback.
+    let buffer = imp.editor_view.buffer();
+    let end_iter = buffer.end_iter();
+    let loc = imp.editor_view.iter_location(&end_iter);
+    let document_height = (loc.y() + loc.height()).max(0) as f64;
+    document_height > scrolled.vadjustment().page_size() + 1.0
 }
 
 fn grid_content_scrollable(window: &PennaFrontendWindow) -> bool {
